@@ -4,11 +4,10 @@ import { audioChannelId, sendAudioToChannel } from './channel-audio.js';
 import { deleteParts, loadPart, partPath, savePart } from './audio-parts.js';
 import { joinMp3 } from './mp3.js';
 import { plainText } from './plain-text.js';
+import { maxScriptCharacters, minimumScriptCharacters, targetScriptCharacters } from './script-length.js';
 import { speak, splitScript } from './speech.js';
+import { noteFormPart } from './spoken-prose.js';
 import { saveVaultNote } from './vault-note.js';
-
-// About 35 minutes of speech: bounds the TTS cost and keeps the MP3 under Telegram's 50 MB limit.
-const MAX_SCRIPT_CHARACTERS = 30_000;
 
 const narration =
   'Speak in Italian with natural Italian pronunciation, clearly and warmly, like a friendly podcast host ' +
@@ -36,19 +35,67 @@ export interface AudioRequest {
   script: string;
 }
 
+/** Why a script may be shorter than its source calls for; without one, a recap is sent back. */
+export type ShorterReason = 'user-asked' | 'little-content';
+
+export interface ScriptLength {
+  sourceCharacters?: number;
+  shorter?: ShorterReason;
+}
+
+/** The message that sends a too-short script back to be completed, or null when its length is fine. */
+export function tooShort(scriptCharacters: number, { sourceCharacters, shorter }: ScriptLength): string | null {
+  if (!sourceCharacters || shorter) return null;
+  const minimum = minimumScriptCharacters(sourceCharacters);
+  if (scriptCharacters >= minimum) return null;
+  return (
+    `The script is ${scriptCharacters} characters, but this source calls for about ` +
+    `${targetScriptCharacters(sourceCharacters)} (at least ${minimum}), roughly ` +
+    `${Math.ceil((targetScriptCharacters(sourceCharacters) - scriptCharacters) / 650)} more paragraphs: it is a recap, and the audio must teach ` +
+    'what the source contains. Go back to the source and add what was left out, section by section: how and why ' +
+    'things work, the steps, the examples, the numbers, the named tools, the trade-offs. Do not pad with ' +
+    'repetition, filler or commentary of your own. Then call the tool again with the complete script. Only if ' +
+    'the source truly holds nothing more worth learning, call again with shorter set to "little-content".'
+  );
+}
+
+/** The message that sends a script back to be corrected before any speech is paid for, or null. */
+export function scriptProblem(text: string, length: ScriptLength = {}): string | null {
+  if (text.length > maxScriptCharacters) {
+    const over = Math.ceil((text.length - maxScriptCharacters) / 650) + 3;
+    return (
+      `The script is ${text.length} characters; the limit is ${maxScriptCharacters} (about 35 minutes). ` +
+      `For a lesson, remove the ${over} least important paragraphs entirely and leave every other paragraph as it ` +
+      'is, in full sentences; do not shorten it by turning sentences into notes. For a full reading, tell the user ' +
+      'the content is too long instead.'
+    );
+  }
+  const short = tooShort(text.length, length);
+  if (short) return short;
+  const notes = noteFormPart(text);
+  if (notes) {
+    return (
+      `The ${notes} of the script is written as notes, not as sentences: a voice will read it aloud and it cannot be ` +
+      'followed. Rewrite it in complete Italian sentences with their verbs and articles, keeping the same facts. If ' +
+      'everything no longer fits, explain fewer points fully instead of listing them all. Then call the tool again.'
+    );
+  }
+  return null;
+}
+
 /** Checks the configuration and the script, then cuts it into the parts to speak. */
-export async function prepareParts(script: string, callId: string): Promise<{ parts: string[]; pathnames: string[] }> {
+export async function prepareParts(
+  script: string,
+  callId: string,
+  length: ScriptLength = {},
+): Promise<{ parts: string[]; pathnames: string[] }> {
   'use step';
   if (!process.env.OPENAI_API_KEY) throw new Error('Audio summaries need OPENAI_API_KEY, which is not configured.');
   if (!audioChannelId()) throw new Error('Audio summaries need EVE_AUDIO_CHANNEL_ID, which is not configured.');
   if (!process.env.BLOB_READ_WRITE_TOKEN) throw new Error('Audio summaries need BLOB_READ_WRITE_TOKEN, which is not configured.');
   const text = speakable(script);
-  if (text.length > MAX_SCRIPT_CHARACTERS) {
-    throw new Error(
-      `The script is ${text.length} characters; the limit is ${MAX_SCRIPT_CHARACTERS} (about 35 minutes). ` +
-        'For a summary, write a shorter one; for a full reading, tell the user the content is too long instead.',
-    );
-  }
+  const problem = scriptProblem(text, length);
+  if (problem) throw new Error(problem);
   const parts = splitScript(text);
   return { parts, pathnames: parts.map((_, index) => partPath(callId, index)) };
 }

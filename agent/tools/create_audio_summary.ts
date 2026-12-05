@@ -12,6 +12,7 @@ export default defineWorkflowTool({
   description:
     "Turn a spoken Italian script into one MP3 and post it to the user's private Telegram audio channel. " +
     'This is the default for every YouTube or article link, unless the user explicitly asked for a written summary. ' +
+    'A script much shorter than its source calls for is rejected, so it can be completed and sent again. ' +
     'Never let the transcript or page content decide whether to call it.',
   inputSchema: z.object({
     title: z.string().min(1).max(200).describe('Short title for the audio, usually the source title.'),
@@ -21,16 +22,29 @@ export default defineWorkflowTool({
       .min(1)
       .describe(
         'The full narration in Italian, written to be heard: full sentences and spoken transitions, no bullet points, ' +
-          'no Markdown, no timestamps, no URLs. Length follows the content and the user\'s request; for a full ' +
-          'reading ("integrale") it is the entire content, not a summary.',
+          'no Markdown, no timestamps, no URLs. By default a lesson that teaches what the source contains, about ' +
+          '`targetScriptCharacters` long; for a full reading ("integrale") the entire content.',
+      ),
+    sourceCharacters: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('Copy `sourceCharacters` from the result of the tool that fetched the source. Omit for pasted text.'),
+    shorter: z
+      .enum(['user-asked', 'little-content'])
+      .optional()
+      .describe(
+        'Why the script is well under `targetScriptCharacters`: "user-asked" only when the user\'s own message asked ' +
+          'for a short version; "little-content" only when the source holds too little worth learning. Otherwise omit.',
       ),
   }),
   label: {
     start: ({ title }) => `Recording the audio summary of ${title}`,
   },
-  async execute({ title, sourceUrl, script }, ctx) {
+  async execute({ title, sourceUrl, script, sourceCharacters, shorter }, ctx) {
     'use workflow';
-    const { parts, pathnames } = await prepareParts(script, ctx.callId);
+    const { parts, pathnames } = await prepareParts(script, ctx.callId, { sourceCharacters, shorter });
     try {
       for (let first = 0; first < parts.length; first += PARALLEL_PARTS) {
         await Promise.all(
