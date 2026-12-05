@@ -1,7 +1,11 @@
 import { defineTool } from 'eve/tools';
 import { never } from 'eve/tools/approval';
-import { fetchTranscript as fetchYouTubeTranscript } from 'youtube-transcript-plus';
+import {
+  fetchTranscript as fetchYouTubeTranscript,
+  YoutubeTranscriptNotAvailableLanguageError,
+} from 'youtube-transcript-plus';
 import { z } from 'zod';
+import { scriptLengthGuide } from '../lib/script-length.js';
 
 const MAX_TRANSCRIPT_CHARACTERS = 700_000;
 const PARAGRAPH_SECONDS = 60;
@@ -43,6 +47,23 @@ async function fetchSupadataTranscript(url: string, apiKey: string) {
       lang: segment.lang || body.lang || 'unknown',
     })),
   };
+}
+
+// YouTube lists a video's auto-translated caption tracks alphabetically, so the default track is
+// often Arabic or Bengali instead of the language spoken. Ask for English, then Italian, first.
+// (Supadata returns only the original track, so the hosted path needs no preference.)
+const PREFERRED_LANGUAGES = ['en', 'it'];
+
+async function fetchLocalTranscript(videoId: string) {
+  const options = { retries: 2, retryDelay: 750, videoDetails: true } as const;
+  for (const lang of PREFERRED_LANGUAGES) {
+    try {
+      return await fetchYouTubeTranscript(videoId, { ...options, lang });
+    } catch (error) {
+      if (!(error instanceof YoutubeTranscriptNotAvailableLanguageError)) throw error;
+    }
+  }
+  return fetchYouTubeTranscript(videoId, options);
 }
 
 async function fetchVideoMetadata(url: string) {
@@ -112,13 +133,7 @@ export default defineTool({
 
     try {
       const supadataApiKey = process.env.SUPADATA_API_KEY;
-      const localResult = supadataApiKey
-        ? null
-        : await fetchYouTubeTranscript(videoId, {
-            retries: 2,
-            retryDelay: 750,
-            videoDetails: true,
-          });
+      const localResult = supadataApiKey ? null : await fetchLocalTranscript(videoId);
       const hostedResult = supadataApiKey
         ? await fetchSupadataTranscript(canonicalUrl, supadataApiKey)
         : null;
@@ -131,6 +146,8 @@ export default defineTool({
       const paragraphs: string[] = [];
       let paragraphStart = segments[0].offset;
       let paragraphText: string[] = [];
+      // The spoken text alone, without the timestamps added below, sets the audio's length.
+      let spokenCharacters = 0;
 
       for (const segment of segments) {
         if (segment.offset - paragraphStart >= PARAGRAPH_SECONDS && paragraphText.length > 0) {
@@ -138,7 +155,9 @@ export default defineTool({
           paragraphStart = segment.offset;
           paragraphText = [];
         }
-        paragraphText.push(segment.text.replace(/\s+/g, ' ').trim());
+        const text = segment.text.replace(/\s+/g, ' ').trim();
+        spokenCharacters += text.length + 1;
+        paragraphText.push(text);
       }
 
       if (paragraphText.length > 0) {
@@ -163,6 +182,7 @@ export default defineTool({
         durationSeconds,
         duration: formatTimestamp(durationSeconds),
         transcriptLanguage: segments[0].lang,
+        ...scriptLengthGuide(spokenCharacters),
         transcript,
       };
     } catch (error) {

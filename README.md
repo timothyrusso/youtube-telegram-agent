@@ -72,9 +72,13 @@ The GitHub repository is connected to Vercel. Pushes to `main` deploy to product
 
 After each summary, the channel's `message.completed` handler reads the "Key takeaways" section aloud with OpenAI text-to-speech (`gpt-4o-mini-tts`, voice `marin`, Ogg Opus) and sends it with `sendVoice`, captioned "🎧 Key takeaways". It needs `OPENAI_API_KEY`; without it, or if speech fails, only the text summary is sent. Capped at about 900 characters (roughly a minute). `OPENAI_TTS_VOICE` overrides the voice; `TELEGRAM_API_BASE_URL` points the channel at a mock Bot API for local tests.
 
-## Audio summaries in a private channel
+## Audio lessons in a private channel
 
-Paste a YouTube or article link, or send a PDF (up to 20 MB, with a text layer; scanned PDFs are not supported), and the agent writes an Italian script meant to be heard (translating if the source is in another language), then calls the `create_audio_summary` tool. The tool speaks it with OpenAI text-to-speech in chunks of up to 3,500 characters (three at a time), joins them into one MP3 with a correct duration, and posts it with `sendAudio` to your private audio channel, where it plays in Telegram's music player. Ask for text explicitly ("as text", "in testo") to get the written summary in the chat instead. Delete an episode from the channel when you've finished it.
+Paste a YouTube or article link, or send a PDF (up to 20 MB, with a text layer; scanned PDFs are not supported), and the agent writes an Italian script meant to be heard (translating if the source is in another language), then calls the `create_audio_summary` tool. The script is a lesson, not a recap: it teaches what the source contains, keeping the mechanisms, steps, examples, numbers and named tools, and it adds no caveats of its own.
+
+Its length follows the source (`agent/lib/script-length.ts`): a fifth of the source's characters plus 2,500, so about 6 minutes for a 15-minute video, 9 for 30 minutes and 15 for an hour, up to about 24 minutes; beyond roughly 1 hour 40 the audio says it is a condensed extraction. Each fetch tool returns the target, and the audio tool sends a script back before any speech is paid for when it is under 70% of the target (a recap), over the limit, or written as notes instead of sentences (`agent/lib/spoken-prose.ts`). "breve" or "short" in the message asks for a concise version; "integrale" reads the whole content.
+
+Once the script is accepted, the tool speaks it with OpenAI text-to-speech in chunks of up to 3,500 characters (three at a time), joins them into one MP3 with a correct duration, and posts it with `sendAudio` to your private audio channel, where it plays in Telegram's music player. Ask for text explicitly ("as text", "in testo") to get the written summary in the chat instead. Delete an episode from the channel when you've finished it.
 
 Setup:
 
@@ -95,11 +99,12 @@ Every request can spend OpenAI credit. Set `TELEGRAM_ALLOWED_USER_IDS` to a comm
 npm test
 ```
 
-Unit tests use Node's built-in test runner and cover script chunking, MP3 joining, file names, the sender allowlist, URL safety, article extraction and PDF handling. PDFs are rewritten in the webhook into a text note with their Telegram file id, so Eve never stages them in a sandbox; the `read_pdf` tool downloads and extracts them.
+Unit tests use Node's built-in test runner and cover script chunking, script length, note-form detection, MP3 joining, file names, the sender allowlist, URL safety, article extraction and PDF handling. PDFs are rewritten in the webhook into a text note with their Telegram file id, so Eve never stages them in a sandbox; the `read_pdf` tool downloads and extracts them.
 
 ## Notes
 
 - The video must be public and have manual or automatically generated captions.
+- Supadata returns the video's original caption track. The local fallback asks YouTube for English, then Italian, because YouTube lists auto-translated tracks alphabetically and the default one is often Arabic.
 - Supadata is called with `mode=native`. The agent never requests AI-generated transcription, so it cannot incur per-minute transcription credits.
 - Without `SUPADATA_API_KEY`, local development falls back to YouTube's unofficial interface. That fallback is generally blocked from Vercel datacenter IPs.
 - OpenRouter's free model has provider rate limits and availability is not guaranteed. Remove `:free` from the model ID if you later want to use the paid route.
